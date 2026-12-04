@@ -24,6 +24,21 @@ Pushes are plain (never forced) and are made by `autofix.sh`, not by the agent.
 
 ## Setup
 
+The quick way: clone it anywhere and run the setup script. It checks each step, asks before
+installing anything or signing in, and can be run again safely.
+
+```sh
+git clone https://github.com/bdwilliams/autofix ~/tools/autofix
+~/tools/autofix/setup.sh          # --check only reports what is missing; --yes takes the default answers
+```
+
+It installs `jq`, `flock` and the other tools (apt, dnf or brew), installs `gh` and runs `gh auth login`,
+checks git over SSH, installs the Claude Code CLI if you use that agent, optionally installs the Google
+Cloud CLI and runs `gcloud auth login` (autofix doesn't use it; LDE does), writes `.env`, offers to
+clone missing repos, links `autofix` into `~/.local/bin` and finishes with `autofix scan`.
+
+The same steps by hand:
+
 ```sh
 # 1. Clone it anywhere
 git clone https://github.com/bdwilliams/autofix ~/tools/autofix
