@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Start/stop the review-bot auto-fixer on demand (no service, no boot-time anything).
+#
+#   autofix start [INTERVAL] [--for DURATION] [--dry] [--detach]
+#                                                       default interval 10m, runs until stopped; shows the
+#                                                       log live (Ctrl-C stops watching only). --detach = no log view
+#   autofix stop
+#   autofix status
+#   autofix once [--dry]                                one pass now, in the foreground
+#   autofix scan                                        read-only: what it would do for every open PR, and why
+#   autofix log                                         follow the log
+#
+# INTERVAL / DURATION look like 90s, 10m, 2h.  Example:  autofix start 5m --for 4h
+
+set -uo pipefail
+SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# shellcheck source=lib/env.sh
+. "$SELF_DIR/lib/env.sh"                      # sets BASE and AGENT_KIND, loads .env
+SCRIPT="$SELF_DIR/autofix.sh"
+PIDFILE="$BASE/loop.pid"
+mkdir -p "$BASE/logs"
+LOG="$BASE/logs/autofix.log"
+
+secs() { # 90s | 10m | 2h | plain seconds
+  case "$1" in
+    *s) echo "${1%s}" ;; *m) echo $(( ${1%m} * 60 )) ;; *h) echo $(( ${1%h} * 3600 )) ;; *[!0-9]*|'') return 1 ;; *) echo "$1" ;;
+  esac
+}
+# Fail loudly here: the background loop hides the script's stderr.
+need_config() {
+  local m=() v
+  for v in AUTOFIX_BOT AUTOFIX_OWNER AUTOFIX_ROOT; do [[ -n "${!v:-}" ]] || m+=("$v"); done
+  (( ${#m[@]} == 0 )) && return 0
+  echo "autofix: not configured: ${m[*]}. Copy .env.example to .env and fill it in (see README.md)." >&2; exit 2
+}
+running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cut -d' ' -f1 "$PIDFILE")" 2>/dev/null; }
+
+case "${1:-status}" in
+  start)
+    shift; need_config
+    interval=600; until_ts=0; flag="--run"; follow=1
+    while (( $# )); do
+      case "$1" in
+        --for) shift; d=$(secs "${1:-}") || { echo "bad --for value"; exit 2; }; until_ts=$(( $(date +%s) + d )) ;;
+        --dry) flag="" ;;
+        --detach|--quiet) follow=0 ;;
+        *) interval=$(secs "$1") || { echo "bad interval: $1"; exit 2; } ;;
+      esac
+      shift
+    done
+    if running; then
+      echo "already running (pid $(cut -d' ' -f1 "$PIDFILE")); 'autofix stop' first to change settings"
+      (( follow )) && { echo "-- following the log (Ctrl-C stops watching, not autofix) --"; exec tail -n 25 -f "$LOG"; }
+      exit 0
+    fi
+    # The loop runs in its own session (setsid), so Ctrl-C on the log view can never stop it.
+    setsid nohup "$(readlink -f "$0")" _loop "$interval" "$until_ts" "$flag" </dev/null >/dev/null 2>&1 &
+    sleep 1
+    echo "started: every $(( interval / 60 ))m$([[ "$until_ts" != 0 ]] && echo ", until $(date -d @"$until_ts" +%H:%M)")$([[ -z "$flag" ]] && echo ' (dry run)')"
+    if (( follow )); then
+      echo "-- following the log (Ctrl-C stops watching, not autofix; 'autofix stop' stops it) --"
+      exec tail -n 25 -f "$LOG"
+    fi
+    echo "follow with: autofix log   |   stop with: autofix stop" ;;
+  _loop)  # internal: the background loop. args: interval until_ts flag
+    interval="$2"; until_ts="$3"; flag="${4:-}"
+    echo "$$ $until_ts" > "$PIDFILE"
+    trap 'rm -f "$PIDFILE"; echo "$(date -u +%FT%TZ) loop stopped" >> "$LOG"; exit 0' TERM INT
+    echo "$(date -u +%FT%TZ) loop started: every ${interval}s$([[ "$until_ts" != 0 ]] && echo ", until $(date -d @"$until_ts" +%H:%M)")${flag:- (dry run)}" >> "$LOG"
+    export AUTOFIX_INTERVAL="$interval"   # lets the script say when the next pass is due
+    first=--verbose   # the first pass is a full scan that logs a reason for every open PR
+    while :; do
+      if [[ "$until_ts" != 0 ]] && (( $(date +%s) >= until_ts )); then
+        echo "$(date -u +%FT%TZ) --for window ended" >> "$LOG"; rm -f "$PIDFILE"; exit 0
+      fi
+      "$SCRIPT" $flag $first >/dev/null 2>&1
+      first=""
+      # A bot review is pending (running, or a PR was just pushed): look again soon, not after a full interval.
+      nap="$interval"; if [[ -f "$BASE/pending" ]] && (( interval > 45 )); then nap=45; fi
+      sleep "$nap" & wait $!
+    done ;;
+  stop)
+    if [[ "${2:-}" == "--now" ]]; then
+      # also interrupt any in-flight fix agents (nothing gets pushed from an interrupted attempt)
+      # shellcheck source=/dev/null
+      . "$SELF_DIR/agents/$AGENT_KIND.sh"
+      agent_stop_all "$(cut -d' ' -f1 "$PIDFILE" 2>/dev/null)"
+    fi
+    if running; then
+      pid=$(cut -d' ' -f1 "$PIDFILE")
+      pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null
+      echo "stopped (an in-flight fix, if any, is not interrupted until it finishes its current step)"
+    else
+      rm -f "$PIDFILE"; echo "not running"
+    fi ;;
+  status)
+    if running; then
+      read -r pid until_ts < "$PIDFILE"
+      echo "running (pid $pid)$([[ "$until_ts" != 0 ]] && echo ", stops at $(date -d @"$until_ts" +%H:%M)")"
+    else echo "not running"; fi
+    tail -n 5 "$LOG" 2>/dev/null ;;
+  scan)  # read-only: say what it would do for every open PR, and why
+    "$SCRIPT" --scan ;;
+  once)
+    shift; if [[ "${1:-}" == "--dry" ]]; then "$SCRIPT"; else "$SCRIPT" --run; fi ;;
+  log) tail -n 30 -f "$LOG" ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
+esac

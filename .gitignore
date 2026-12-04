@@ -1,0 +1,17 @@
+# local configuration (copy .env.example to .env)
+.env
+
+# runtime state, written next to the scripts
+logs/
+*.txt
+*.log
+state.json
+finished.json
+worktrees.json
+chats.json
+lock
+loop.pid
+pending
+
+# one git worktree per PR being fixed
+worktrees/
