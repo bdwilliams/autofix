@@ -125,7 +125,7 @@ Everything below is gitignored.
 | `logs/autofix.log` | The main log. Rolled over daily to `logs/autofix.YYYY-MM-DD.log`. |
 | `logs/<owner>_<repo>_<n>.last.txt` | Raw agent output for each PR. |
 | `state.json`, `finished.json`, `chats.json`, `worktrees.json` | Attempt counts, finished PRs, agent sessions, worktree registry. |
-| `worktrees/` | One git worktree per PR being fixed. Removed `AUTOFIX_RETAIN_HOURS` after the PR finishes. |
+| `worktrees/` | One git worktree per PR being fixed. Removed `AUTOFIX_RETAIN_HOURS` after the PR finishes. Set `AUTOFIX_WORKTREES` to put them somewhere else (the rest stays in `AUTOFIX_HOME`). Worktrees already made in the old place are no longer swept: remove them by hand. |
 
 `.txt` files and rolled-over logs in `logs/` are deleted once they are older than
 `AUTOFIX_LOG_RETAIN_DAYS` (default 14; `0` keeps them forever). It runs at the start of every pass.
