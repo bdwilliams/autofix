@@ -34,7 +34,7 @@ STATE="$BASE/state.json"
 LOGDIR="$BASE/logs"                           # autofix.log, rotated daily, plus one <owner>_<repo>_<n>.last.txt per PR (agent output)
 LOG="$LOGDIR/autofix.log"
 LOG_RETAIN_DAYS="${AUTOFIX_LOG_RETAIN_DAYS:-14}"   # logs older than this many days are deleted (0 = keep forever)
-WT_ROOT="$BASE/worktrees"
+WT_ROOT="${AUTOFIX_WORKTREES:-$BASE/worktrees}"   # where the per-PR worktrees go (default: worktrees/ under AUTOFIX_HOME)
 MODE="${AUTOFIX_MODE:-auto}"                  # plan | acceptEdits | auto | bypassPermissions (what the agent may do unattended)
 AGENT_TIMEOUT="${AUTOFIX_TIMEOUT:-20m}"       # max time for one fix attempt
 MIN_CONF="${AUTOFIX_MIN_CONF:-97}"            # reviews at or above this confidence are left alone
