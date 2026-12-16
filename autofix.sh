@@ -13,7 +13,8 @@
 #     (the report format is described in the README)
 #   - that review has not been handled and fewer than MAX_ATTEMPTS fix rounds have been used
 #     (it keeps going until the bot reaches MIN_CONF or MAX_ATTEMPTS is used up, whichever is first)
-# Pushes are plain (never forced) and done by this script, not by the agent.
+# The agent pushes its own commits (plain, never forced) and carries out any PR description update or
+# PR comment it would otherwise only suggest. This script pushes anything left unpushed as a fallback.
 #
 # The loop is stateless polling: every pass re-reads GitHub, so a re-review that lands after a
 # push is picked up on the next pass, for as many rounds as it takes (up to MAX_ATTEMPTS).
@@ -295,7 +296,9 @@ main() {
         reprompt=$(cat <<EOF
 The review bot ($BOT) re-reviewed this PR after your last push. Confidence is now $conf/100 (it was ${prev_conf:-lower} before); open findings: $findings.
 The full new report is below. Fix what is left, under the same rules as before: minimal changes, tests where the finding is about coverage,
-run the relevant tests, commit with: git commit${COMMIT_FLAGS:+ $COMMIT_FLAGS}${COAUTHOR:+ (ending the message with the same trailer as before)}, do NOT push.
+run the relevant tests, commit with: git commit${COMMIT_FLAGS:+ $COMMIT_FLAGS}${COAUTHOR:+ (ending the message with the same trailer as before)},
+then push it yourself: git push origin HEAD:refs/heads/$branch (never force). Do any PR description update or PR comment yourself with gh,
+as before; never stop to ask or leave it as a suggestion.
 If a finding is already addressed or you disagree with it, change nothing for it and say why.
 If no critical/high/medium findings are left, check the low/nit items and the reason confidence is not 100; if nothing is worth changing, make no commit. Finish with a short summary of what you fixed and what you skipped.
 
@@ -327,8 +330,14 @@ Rules:
 - Run the relevant tests/linters for the code you touched, if the repo has them.
 - Commit with: git commit${COMMIT_FLAGS:+ $COMMIT_FLAGS}.${COAUTHOR:+ End the commit message with the line:
   $COAUTHOR}
-- Do NOT push, do NOT force anything, do NOT touch other branches. The caller pushes.
-- Finish with a short summary: what you fixed, what you skipped and why.
+- Always push your commits yourself, without asking: git push origin HEAD:refs/heads/$branch
+  Plain pushes only: never force, never rewrite history, never touch other branches. If the push is rejected, stop and say so.
+- Nobody is watching this run, so do not ask for approval or leave "you may want to" suggestions for the PR. If your changes
+  make the PR description out of date, update it yourself (gh pr edit $n --repo $repo --body-file <file>), keeping its existing
+  structure and changing only what is now wrong. If a finding deserves a reply on the PR (why you skipped or disagree with it,
+  or a note a reviewer needs), post it yourself (gh pr comment $n --repo $repo --body-file <file>). Never edit or delete
+  other people's comments, and do not comment just to restate your summary.
+- Finish with a short summary: what you fixed, what you skipped and why, and any PR description edits or comments you made.
 - The review bot may re-review after your commit; if so, the new report arrives in this same chat.
 
 === REVIEW REPORT START ===
@@ -346,7 +355,7 @@ EOF
       fi
       echo "$out" >> "$LOGDIR/$(echo "$key" | tr '/#' '__').last.txt"
 
-      new=$(git -C "$wt" rev-list --count "origin/$branch..HEAD")
+      new=$(git -C "$wt" rev-list --count "$head..HEAD")
       if (( rc != 0 )); then
         # Infrastructure failure (timeout, daemon error). Count the attempt but do NOT mark this
         # review as handled, so a later pass retries it (bounded by MAX_ATTEMPTS).
@@ -361,10 +370,10 @@ EOF
         continue
       fi
 
-      # Agents can't always be barred from `git push`, so detect one that pushed on its own.
+      # The agent is told to push its own commits; push here only if it did not (or could not).
       remote_tip=$(git -C "$wt" ls-remote origin "refs/heads/$branch" | cut -f1)
       if [[ "$remote_tip" == "$(git -C "$wt" rev-parse HEAD)" ]]; then
-        log "$key: WARNING agent pushed on its own (prompt said not to); treating as pushed"; pushed=1
+        pushed=1
       elif git -C "$wt" push -q origin "HEAD:refs/heads/$branch"; then
         pushed=1
       else
