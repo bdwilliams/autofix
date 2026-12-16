@@ -13,7 +13,9 @@ It only touches a PR when **all** of these hold:
 - that review has not been handled yet and fewer than `AUTOFIX_MAX_ATTEMPTS` rounds have been used
 
 The agent pushes its own commits (plain, never forced) and makes any PR description update or PR comment
-it would otherwise only suggest, without asking. `autofix.sh` pushes anything it left unpushed.
+it would otherwise only suggest, without asking. It pulls (`git pull --rebase` on the PR branch) before it
+changes anything and again before it pushes; it never rebases onto the base branch. `autofix.sh` pushes
+anything it left unpushed, the same way.
 
 ## Requirements
 
