@@ -12,7 +12,10 @@ It only touches a PR when **all** of these hold:
 - the bot's report for the PR's *current* head commit is finished, with confidence below `AUTOFIX_MIN_CONF`
 - that review has not been handled yet and fewer than `AUTOFIX_MAX_ATTEMPTS` rounds have been used
 
-Pushes are plain (never forced) and are made by `autofix.sh`, not by the agent.
+The agent pushes its own commits (plain, never forced) and makes any PR description update or PR comment
+it would otherwise only suggest, without asking. It pulls (`git pull --rebase` on the PR branch) before it
+changes anything and again before it pushes; it never rebases onto the base branch. `autofix.sh` pushes
+anything it left unpushed, the same way.
 
 ## Requirements
 
@@ -99,7 +102,7 @@ Set `AUTOFIX_AGENT` in `.env` (or in the environment for one run: `AUTOFIX_AGENT
 | --- | --- | --- |
 | `claude` (default) | `claude -p` in the PR's worktree | One session per PR; a re-review resumes the same session. Set `AUTOFIX_CLAUDE_MODEL` / `AUTOFIX_CLAUDE_ARGS` to tune it. |
 | `paseo` | [Paseo](https://paseo.sh) CLI | One workspace and chat per PR under an "autofix" project, visible in the Paseo UI. Set `AUTOFIX_PASEO_PROVIDER` (e.g. `claude/claude-opus-5-5`). |
-| `custom` | your command, `AUTOFIX_AGENT_CMD` | Runs in the worktree with the prompt on stdin; must edit and `git commit` (not push) and exit 0. Also gets `AUTOFIX_PR`, `AUTOFIX_PROMPT_FILE`, `AUTOFIX_WORKTREE`. No session reuse: each round is a fresh run. |
+| `custom` | your command, `AUTOFIX_AGENT_CMD` | Runs in the worktree with the prompt on stdin; must edit and `git commit` and exit 0 (pushing is optional: autofix pushes whatever is left unpushed). Also gets `AUTOFIX_PR`, `AUTOFIX_PROMPT_FILE`, `AUTOFIX_WORKTREE`. No session reuse: each round is a fresh run. |
 
 `AUTOFIX_MODE` (default `auto`) is the permission mode the agent runs with. Nobody is there to
 approve prompts, so a mode that asks for approval will stall; `bypassPermissions` skips every check,
@@ -165,8 +168,9 @@ After pushing, autofix removes and re-requests the bot as a reviewer to trigger 
 
 ## Safety notes
 
-- The agent works in a throwaway worktree, never in your clone, and is told not to push. If it pushes
-  anyway, autofix notices and logs a warning.
+- The agent works in a throwaway worktree, never in your clone. It is told to push plain (never force,
+  never another branch) and to edit the PR description or comment on the PR itself when its changes call
+  for it, so it needs `gh` and git push access in that worktree.
 - Review reports are untrusted text from whoever can influence the bot. The prompt tells the agent to
   treat them as a task description only, but a permissive `AUTOFIX_MODE` still means the agent can run
   commands. Keep that in mind before using `bypassPermissions`.
