@@ -43,8 +43,9 @@ DONE_LABELS="${AUTOFIX_DONE_LABELS:-}"        # labels to (re)apply when autofix
 COMMIT_FLAGS="${AUTOFIX_COMMIT_FLAGS:-}"      # extra `git commit` flags the agent is told to use, e.g. --no-verify
 COAUTHOR="${AUTOFIX_COAUTHOR:-}"              # optional trailer for the agent's commits, e.g. "Co-Authored-By: Name <email>" (default: none)
 MAX_AGE_HOURS="${AUTOFIX_MAX_AGE_HOURS:-24}"    # only PRs updated within this window are considered (pushes and bot reviews both count)
-RETAIN_HOURS="${AUTOFIX_RETAIN_HOURS:-48}"    # a fix's worktree + agent chat is removed only when it is at least this old
-                                              # AND its PR is finished (>= MIN_CONF, out of attempts, agent made no commits, or closed)
+RETAIN_HOURS="${AUTOFIX_RETAIN_HOURS:-48}"    # a finished PR's worktree + agent chat is removed once it is at least this old
+STALE_HOURS="${AUTOFIX_STALE_HOURS:-72}"      # ...and ANY fix's worktree + chat once it is this old, finished or not (0 = never)
+                                              # (a merged or closed PR's are removed at any age); see sweep()
 FIN="$BASE/finished.json"                     # PR key -> epoch it finished
 WTS="$BASE/worktrees.json"                    # worktree dir -> {key, created}
 CHATS="$BASE/chats.json"                      # PR key -> {agent, wt, ws}: the PR's agent session, reused for re-reviews
@@ -122,31 +123,75 @@ wt_unregister() { jmod "$WTS" --arg d "$1" 'del(.[$d])'; jmod "$CHATS" --arg d "
 chat_get()      { jq -r --arg k "$1" --arg f "$2" '.[$k][$f] // empty' "$CHATS"; }
 chat_set()      { jmod "$CHATS" --arg k "$1" --arg a "$2" --arg w "$3" --arg s "$4" '.[$k]={agent:$a,wt:$w,ws:$s}'; }
 
-# Remove a fix worktree (and archive its agent chat, where the backend has one) only when BOTH hold:
-#   - it is at least RETAIN_HOURS old, and
-#   - its PR is finished: reached MIN_CONF, ran out of attempts, the agent made no commits, or it was closed/merged.
-# A PR that is still being worked on keeps every attempt's worktree so all its chats stay usable.
+# Clean up fix worktrees and their agent chats (Paseo: the workspaces/chats labelled autofix=true).
+# Candidates: every registered worktree (wherever it lives), every directory under WT_ROOT and the
+# old default worktrees/, and every chat the backend lists (agent_dirs). One is removed when ANY holds:
+#   - its PR is merged or closed (at any age),
+#   - it is at least STALE_HOURS old (even if the PR is still open), or
+#   - it is at least RETAIN_HOURS old and its PR is finished (reached MIN_CONF, out of attempts, no commits).
+# A chat that is running right now is never touched. Directories are deleted only if autofix made them
+# (registered, or under WT_ROOT / worktrees/); for anything else only the chat is archived.
 sweep() {
-  local now d key epoch repo n pstate common
+  local now d key epoch age pstate common why name owned st
+  local -A seen=() busy=() owned_dirs=() prstate=()
+  # Worktree names: <owner>_<repo>-<n>-<sha7>-<epoch>, or <owner>_<repo>-<n> from older versions (owners never contain "_").
+  local wt_re='^([^_]+)_(.+)-([0-9]+)-[0-9a-f]{7}-([0-9]{9,})$' wt_old_re='^([^_]+)_(.+)-([0-9]+)$'
   now=$(date +%s)
-  for d in "$WT_ROOT"/*/; do
-    d="${d%/}"; [[ -d "$d" ]] || continue
+  while IFS= read -r d; do [[ -n "$d" ]] && { seen[$d]=1; owned_dirs[$d]=1; }; done < <(jq -r 'keys[]' "$WTS")
+  for d in "$WT_ROOT"/*/ "$BASE"/worktrees/*/; do
+    d="${d%/}"; [[ -d "$d" ]] && { seen[$d]=1; owned_dirs[$d]=1; }
+  done
+  while IFS=$'\t' read -r d st; do
+    [[ -n "$d" ]] && [[ "${d##*/}" =~ $wt_re || "${d##*/}" =~ $wt_old_re ]] || continue   # only chats in an autofix-made worktree
+    seen[$d]=1
+    [[ "$st" == running ]] && busy[$d]=1
+  done < <(agent_dirs)
+
+  for d in "${!seen[@]}"; do
+    [[ -n "${busy[$d]:-}" ]] && continue
+    [[ "$(jq -r --arg d "$d" '.[$d].stuck // empty' "$WTS")" == true ]] && continue   # already reported as undeletable
+    name="${d##*/}"
     key=$(jq -r --arg d "$d" '.[$d].key // empty' "$WTS")
     epoch=$(jq -r --arg d "$d" '.[$d].created // empty' "$WTS")
-    [[ -n "$epoch" ]] || epoch=$(stat -c %Y "$d")
-    (( now - epoch >= RETAIN_HOURS * 3600 )) || continue
-    if [[ -n "$key" && -z "$(jq -r --arg k "$key" '.[$k] // empty' "$FIN")" ]]; then
-      repo="${key%#*}"; n="${key##*#}"
-      pstate=$(gh pr view "$n" -R "$repo" --json state -q .state 2>/dev/null) || continue   # can't tell: keep it
-      [[ "$pstate" == "OPEN" ]] && continue                                                # still in progress: keep it
+    if [[ "$name" =~ $wt_re || "$name" =~ $wt_old_re ]]; then
+      [[ -n "$key" ]]   || key="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}#${BASH_REMATCH[3]}"
+      [[ -n "$epoch" ]] || epoch="${BASH_REMATCH[4]:-}"
     fi
+    [[ -n "$epoch" || ! -d "$d" ]] || epoch=$(stat -c %Y "$d")
+    [[ -n "$key" || -n "$epoch" ]] || continue                     # nothing to judge it by: keep it
+    age=-1; [[ -n "$epoch" ]] && age=$(( (now - epoch) / 3600 ))
+
+    why=""
+    pstate=""
+    if [[ -n "$key" ]]; then
+      [[ -n "${prstate[$key]+x}" ]] || prstate[$key]=$(gh pr view "${key##*#}" -R "${key%#*}" --json state -q .state 2>/dev/null)
+      pstate="${prstate[$key]}"                                   # empty if gh could not tell
+    fi
+    if [[ "$pstate" == MERGED || "$pstate" == CLOSED ]]; then
+      why="PR ${pstate,,}"
+    elif (( STALE_HOURS > 0 && age >= STALE_HOURS )); then
+      why="older than ${STALE_HOURS}h"
+    elif (( age >= RETAIN_HOURS )) && [[ -n "$key" && -n "$(jq -r --arg k "$key" '.[$k] // empty' "$FIN")" ]]; then
+      why="PR finished and older than ${RETAIN_HOURS}h"
+    fi
+    [[ -n "$why" ]] || continue
+
     agent_archive "$d"
-    common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-    if [[ -n "$common" ]]; then git --git-dir="$common" worktree remove --force "$d" 2>/dev/null; fi
-    rm -rf "$d"
-    [[ -n "$common" ]] && git --git-dir="$common" worktree prune 2>/dev/null
+    owned="${owned_dirs[$d]:-}"
+    if [[ -n "$owned" && -d "$d" ]]; then
+      common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+      if [[ -n "$common" ]]; then git --git-dir="$common" worktree remove --force "$d" 2>/dev/null; fi
+      rm -rf "$d"
+      [[ -n "$common" ]] && git --git-dir="$common" worktree prune 2>/dev/null
+    fi
     wt_unregister "$d"
-    log "swept ${d##*/} (PR finished and older than ${RETAIN_HOURS}h)"
+    if [[ -n "$owned" && -d "$d" ]]; then
+      # Usually files another user made in it (e.g. root, from a Docker run). Say so once, then leave it alone.
+      jmod "$WTS" --arg d "$d" --arg k "$key" '.[$d]={key:$k,stuck:true}'
+      log "WARNING: $name${key:+ ($key)}: $why, but could not delete $d (files owned by another user?); remove it by hand"
+    else
+      log "swept $name${key:+ ($key)}: $why"
+    fi
   done
 }
 
@@ -313,7 +358,7 @@ EOF
         out="$A_OUT"; rc=$A_RC
       else
         # --- isolated worktree on the PR head. Detached so it never collides with a checked-out branch;
-        #     unique per PR and KEPT until the PR is finished (and at least RETAIN_HOURS old). ---
+        #     unique per PR; sweep() removes it once the PR is merged/closed, it is STALE_HOURS old, or the PR is finished. ---
         wt="$WT_ROOT/${repo//\//_}-$n-${head:0:7}-$(date +%s)"
         git -C "$clone" worktree add -q --detach "$wt" "origin/$branch" || { log "$key: worktree failed"; continue; }
         wt_register "$wt" "$key"; fin_del "$key"

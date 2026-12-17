@@ -41,6 +41,7 @@ agent_send() { # agent-id wt prompt  -> A_OUT A_RC
 }
 
 agent_archive() { :; }   # nothing outside the worktree to clean up
+agent_dirs()    { :; }   # no chats outside the worktree registry
 
 agent_stop_all() { # loop-pid: the loop runs in its own session, so its process group is everything it started
   [[ -n "${1:-}" ]] && kill -TERM -- "-$1" 2>/dev/null && echo "interrupted any in-flight claude run"

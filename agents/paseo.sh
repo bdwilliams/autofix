@@ -61,10 +61,23 @@ agent_send() { # agent-id wt prompt -> A_OUT A_RC
   A_RC=$?
 }
 
-agent_archive() { # wt: archive the Paseo workspace(s) rooted there
+# Every autofix chat and workspace Paseo knows about, as "<dir>\t<status>" lines (for sweep()):
+# chats labelled autofix=true, plus workspaces in the autofix project (status "-").
+agent_dirs() {
+  paseo ls -g --label autofix=true --json 2>/dev/null \
+    | jq -r --arg h "$HOME" '.[] | "\(.cwd | sub("^~"; $h))\t\(.status)"'
+  paseo workspace ls --json 2>/dev/null | jq -r '.[] | select(.project=="autofix") | "\(.cwd)\t-"'
+  return 0
+}
+
+agent_archive() { # wt: archive the Paseo workspace(s) rooted there, and any autofix chat left in it
   local id
   for id in $(paseo workspace ls --json 2>/dev/null | jq -r --arg d "$1" '.[]|select(.cwd==$d)|.workspaceId'); do
     paseo workspace archive "$id" >/dev/null 2>&1
+  done
+  for id in $(paseo ls -g --label autofix=true --json 2>/dev/null \
+              | jq -r --arg d "$1" --arg h "$HOME" '.[] | select((.cwd | sub("^~"; $h)) == $d) | .id'); do
+    paseo archive "$id" >/dev/null 2>&1
   done
 }
 
