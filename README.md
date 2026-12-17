@@ -143,7 +143,7 @@ Everything below is gitignored.
 | `logs/autofix.log` | The main log. Rolled over daily to `logs/autofix.YYYY-MM-DD.log`. |
 | `logs/<owner>_<repo>_<n>.last.txt` | Raw agent output for each PR. |
 | `state.json`, `finished.json`, `chats.json`, `worktrees.json` | Attempt counts, finished PRs, agent sessions, worktree registry. |
-| `worktrees/` | One git worktree per PR being fixed. Removed `AUTOFIX_RETAIN_HOURS` after the PR finishes. Set `AUTOFIX_WORKTREES` to put them somewhere else (the rest stays in `AUTOFIX_HOME`). Worktrees already made in the old place are no longer swept: remove them by hand. |
+| `worktrees/` | One git worktree per PR being fixed (see Cleanup below). Set `AUTOFIX_WORKTREES` to put them somewhere else (the rest stays in `AUTOFIX_HOME`). |
 
 `.txt` files and rolled-over logs in `logs/` are deleted once they are older than
 `AUTOFIX_LOG_RETAIN_DAYS` (default 14; `0` keeps them forever). It runs at the start of every pass.
@@ -179,3 +179,17 @@ After pushing, autofix removes and re-requests the bot as a reviewer to trigger 
 ## License
 
 [MIT](LICENSE)
+
+### Cleanup
+
+At the start of every `--run` pass, autofix removes a fix's worktree and archives its agent chat (with
+Paseo: the workspace and every chat labelled `autofix=true` in it) when any of these holds:
+
+- its PR has been **merged or closed**, at any age
+- it is at least `AUTOFIX_STALE_HOURS` old (default 72; `0` turns this off), even if the PR is still open
+- its PR is finished (reached `AUTOFIX_MIN_CONF`, or autofix gave up) and it is at least `AUTOFIX_RETAIN_HOURS` old (default 48)
+
+A chat that is running at that moment is left for a later pass. If an open PR gets a new review after its
+worktree was removed, the next round starts in a fresh worktree and chat. Directories are deleted only if
+autofix made them (registered in `worktrees.json`, or under the worktrees directory); Paseo chats in any other
+folder, such as your own chats in the autofix project, are never touched.

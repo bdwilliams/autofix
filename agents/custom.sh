@@ -28,4 +28,5 @@ agent_start() { # key title wt prompt  -> A_ID A_WS A_OUT A_RC
 agent_reusable() { return 1; }
 agent_send()     { A_OUT="custom agents have no session to resume"; A_RC=1; }
 agent_archive()  { :; }
+agent_dirs()     { :; }
 agent_stop_all() { [[ -n "${1:-}" ]] && kill -TERM -- "-$1" 2>/dev/null && echo "interrupted any in-flight agent"; return 0; }
